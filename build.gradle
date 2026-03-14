@@ -1,0 +1,9 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// build.gradle  (root)
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Repositories are defined in settings.gradle
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}
