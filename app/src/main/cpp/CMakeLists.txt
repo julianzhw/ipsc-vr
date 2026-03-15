@@ -2,11 +2,18 @@
 # CMakeLists.txt — IPSC VR  (Meta Quest 3 · OpenXR · OpenGL ES 3.0)
 # ─────────────────────────────────────────────────────────────────────────────
 cmake_minimum_required(VERSION 3.22)
-project(ipsc_vr LANGUAGES CXX)
+project(ipsc_vr LANGUAGES C CXX)
 
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Disable narrowing warnings
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(-Wno-c++11-narrowing)
+endif()
 
 # ── Source files ─────────────────────────────────────────────────────────────
 set(SOURCES
@@ -21,18 +28,21 @@ set(SOURCES
     audio/AudioSystem.cpp
     ui/VRHUD.cpp
     physics/PhysicsSystem.cpp
+    ${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c
 )
 
 # ── Shared library (NativeActivity requires a shared lib named "main") ──────
 add_library(main SHARED ${SOURCES})
 
 # ── Include directories ─────────────────────────────────────────────────────
+add_definitions(-DGLM_ENABLE_EXPERIMENTAL)
 target_include_directories(main PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${OCULUS_SDK_ROOT}/OpenXR/Include
     ${OCULUS_SDK_ROOT}/OpenXR/Include/openxr
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/glm/glm-master
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb
+    C:/dev/ipsc-vr/third_party/glm/glm-master
+    C:/dev/ipsc-vr/third_party/stb
+    ${ANDROID_NDK}/sources/android/native_app_glue
 )
 
 # ── OpenXR loader (pre-built shared library from Meta XR SDK) ───────────────

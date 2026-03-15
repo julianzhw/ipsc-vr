@@ -16,11 +16,16 @@ int g_nextId = 1;
 
 void ResetIdCounter() { g_nextId = 1; }
 
+// All targets are downrange (+Z), so rotate 180° around Y to face the player
+static const glm::quat kFacePlayer = glm::quat(glm::vec3(0.0f, glm::pi<float>(), 0.0f));
+
 TargetDef PaperTarget(glm::vec3 pos, bool partiallyExposed = false) {
     TargetDef t;
     t.id              = g_nextId++;
     t.type            = TargetType::PaperIPSC;
     t.position        = pos;
+    t.orientation     = kFacePlayer;
+    t.scale           = glm::vec3(0.40f, 0.75f, 1.0f); // IPSC classic metric target
     t.requiredHits    = 2;
     t.isRequired      = true;
     t.partiallyExposed = partiallyExposed;
@@ -32,6 +37,8 @@ TargetDef NoShootTarget(glm::vec3 pos) {
     t.id              = g_nextId++;
     t.type            = TargetType::NoShoot;
     t.position        = pos;
+    t.orientation     = kFacePlayer;
+    t.scale           = glm::vec3(0.40f, 0.75f, 1.0f);
     t.requiredHits    = 0;
     t.isRequired      = false;
     return t;
@@ -43,6 +50,7 @@ TargetDef SteelPopper(glm::vec3 pos, float height = 1.2f) {
     t.type            = TargetType::SteelPopper;
     t.position        = pos;
     t.popperHeight    = height;
+    t.scale           = glm::vec3(0.20f, height, 0.20f); // cylinder dimensions
     t.requiredHits    = 1;
     t.isRequired      = true;
     return t;
@@ -54,6 +62,7 @@ TargetDef SteelPlate(glm::vec3 pos, float radius = 0.2f) {
     t.type            = TargetType::SteelPlate;
     t.position        = pos;
     t.plateSize       = radius;
+    t.scale           = glm::vec3(radius * 2.0f); // sphere diameter
     t.requiredHits    = 1;
     t.isRequired      = true;
     return t;
@@ -64,6 +73,8 @@ TargetDef MoverTarget(glm::vec3 pos, float speed, float range) {
     t.id              = g_nextId++;
     t.type            = TargetType::Mover;
     t.position        = pos;
+    t.orientation     = kFacePlayer;
+    t.scale           = glm::vec3(0.40f, 0.75f, 1.0f);
     t.moverSpeed      = speed;
     t.moverRange      = range;
     t.requiredHits    = 2;
@@ -163,6 +174,13 @@ StageDef StageLibrary::MakeStdBay1() const {
     // Barricade walls at box 1 (left) and box 3 (right)
     s.walls.push_back(MakeWall({-4.0f, 1.0f, 3.0f}, {1.2f, 2.4f, 0.1f}));
     s.walls.push_back(MakeWall({ 4.0f, 1.0f, 3.0f}, {1.2f, 2.4f, 0.1f}));
+
+    // Additional barricades to create shooting positions
+    s.walls.push_back(MakeWall({-2.0f, 1.0f, 5.0f}, {0.1f, 2.4f, 2.0f}, 15.0f));
+    s.walls.push_back(MakeWall({ 2.0f, 1.0f, 5.0f}, {0.1f, 2.4f, 2.0f}, -15.0f));
+
+    // Back wall
+    s.walls.push_back(MakeWall({0.0f, 1.0f, 25.0f}, {12.0f, 2.4f, 0.1f}));
 
     s.startPosition = {0.0f, 0.0f, -1.0f};
     return s;

@@ -26,7 +26,8 @@ const bool kDigitPatterns[10][7] = {
 
 // ─── Lifecycle ─────────────────────────────────────────────────────────────────
 
-void VRHUD::Initialize() {
+void VRHUD::Initialize(Renderer* renderer) {
+    renderer_ = renderer;
     LOGI("VRHUD::Initialize");
 
     titlePanel_.position = glm::vec3(0.0f, 0.3f, -1.5f);
@@ -149,8 +150,8 @@ std::vector<RenderObject> VRHUD::BuildDigitQuads(
         if (!d.segments[i]) continue;
 
         RenderObject obj;
-        obj.mesh = quadMesh;
-        obj.material.albedo = glm::vec3(color.r, color.g, color.b);
+        obj.mesh = renderer_->quadMesh;
+        obj.material.albedo = glm::vec4(color.r, color.g, color.b, 1.0f);
         obj.material.metallic = 0.0f;
         obj.material.roughness = 1.0f;
         obj.visible = true;
@@ -225,11 +226,13 @@ std::vector<RenderObject> VRHUD::BuildNumberQuads(
     }
 
     if (fracDigits > 0) {
+        // Decimal point
+        const float thickness = 0.002f;
         RenderObject dot;
-        dot.mesh = quadMesh;
+        dot.mesh = renderer_->quadMesh;
         dot.transform.position = cursor;
         dot.transform.scale = glm::vec3(thickness * 2.0f, thickness * 2.0f, 0.001f);
-        dot.material.albedo = glm::vec3(color.r, color.g, color.b);
+        dot.material.albedo = glm::vec4(color.r, color.g, color.b, 1.0f);
         dot.material.metallic = 0.0f;
         dot.material.roughness = 1.0f;
         dot.visible = true;
@@ -261,10 +264,10 @@ std::vector<RenderObject> VRHUD::BuildMenuObjects() const {
     std::string title = "IPSC VR";
     for (size_t i = 0; i < title.length(); ++i) {
         RenderObject obj;
-        obj.mesh = quadMesh;
+        obj.mesh = renderer_->quadMesh;
         obj.transform.position = titlePanel_.position + glm::vec3((float)i * titleHeight * 0.8f - title.length() * titleHeight * 0.4f, 0.0f, 0.0f);
         obj.transform.scale = glm::vec3(titleHeight * 0.7f, titleHeight, 0.001f);
-        obj.material.albedo = glm::vec3(titleColor.r, titleColor.g, titleColor.b);
+        obj.material.albedo = glm::vec4(titleColor.r, titleColor.g, titleColor.b, 1.0f);
         obj.material.metallic = 0.0f;
         obj.material.roughness = 1.0f;
         obj.visible = true;
@@ -277,10 +280,10 @@ std::vector<RenderObject> VRHUD::BuildMenuObjects() const {
     std::string prompt = "Press B to start";
     for (size_t i = 0; i < prompt.length(); ++i) {
         RenderObject obj;
-        obj.mesh = quadMesh;
+        obj.mesh = renderer_->quadMesh;
         obj.transform.position = promptPanel_.position + glm::vec3((float)i * promptHeight * 0.6f - prompt.length() * promptHeight * 0.3f, 0.0f, 0.0f);
         obj.transform.scale = glm::vec3(promptHeight * 0.5f, promptHeight, 0.001f);
-        obj.material.albedo = glm::vec3(promptColor.r, promptColor.g, promptColor.b);
+        obj.material.albedo = glm::vec4(promptColor.r, promptColor.g, promptColor.b, 1.0f);
         obj.material.metallic = 0.0f;
         obj.material.roughness = 1.0f;
         obj.visible = true;
@@ -373,10 +376,10 @@ std::vector<RenderObject> VRHUD::BuildReviewObjects() const {
 
     for (size_t i = 0; i < hitCounts.length() && i < 20; ++i) {
         RenderObject obj;
-        obj.mesh = quadMesh;
+        obj.mesh = renderer_->quadMesh;
         obj.transform.position = hitsPos + glm::vec3((float)i * hitsHeight * 0.5f, 0.0f, 0.0f);
         obj.transform.scale = glm::vec3(hitsHeight * 0.4f, hitsHeight, 0.001f);
-        obj.material.albedo = glm::vec3(hitsColor.r, hitsColor.g, hitsColor.b);
+        obj.material.albedo = glm::vec4(hitsColor.r, hitsColor.g, hitsColor.b, 1.0f);
         obj.material.metallic = 0.0f;
         obj.material.roughness = 1.0f;
         obj.visible = true;
@@ -391,10 +394,10 @@ std::vector<RenderObject> VRHUD::BuildReviewObjects() const {
 RenderObject VRHUD::MakeQuad(const glm::vec3& pos, const glm::vec3& size,
                             const Color& color) const {
     RenderObject obj;
-    obj.mesh = quadMesh;
+    obj.mesh = const_cast<Renderer*>(renderer_)->quadMesh;
     obj.transform.position = pos;
     obj.transform.scale = size;
-    obj.material.albedo = glm::vec3(color.r, color.g, color.b);
+    obj.material.albedo = glm::vec4(color.r, color.g, color.b, 1.0f);
     obj.material.metallic = 0.0f;
     obj.material.roughness = 1.0f;
     obj.visible = true;
@@ -415,10 +418,10 @@ std::vector<RenderObject> VRHUD::BuildTextQuads(
     for (char c : text) {
         if (c >= 'A' && c <= 'Z') {
             RenderObject obj;
-            obj.mesh = quadMesh;
+            obj.mesh = renderer_->quadMesh;
             obj.transform.position = cursor;
             obj.transform.scale = glm::vec3(charWidth, charHeight, 0.001f);
-            obj.material.albedo = glm::vec3(color.r, color.g, color.b);
+            obj.material.albedo = glm::vec4(color.r, color.g, color.b, 1.0f);
             obj.material.metallic = 0.0f;
             obj.material.roughness = 1.0f;
             obj.visible = true;

@@ -141,6 +141,66 @@ bool LoadWavFromAsset(AAssetManager* mgr, const std::string& path, SoundBuffer& 
     return true;
 }
 
+// Generate a sine wave tone
+static SoundBuffer GenerateTone(float frequency, float durationSec, float volume = 0.8f, int sampleRate = 44100) {
+    SoundBuffer buf;
+    buf.sampleRate = sampleRate;
+    buf.channels = 1;
+    buf.sampleCount = static_cast<int32_t>(durationSec * sampleRate);
+    buf.data = new int16_t[buf.sampleCount];
+
+    for (int i = 0; i < buf.sampleCount; i++) {
+        float t = static_cast<float>(i) / sampleRate;
+        float envelope = 1.0f;
+        // Quick fade out in last 10%
+        float fadeStart = durationSec * 0.9f;
+        if (t > fadeStart) {
+            envelope = 1.0f - (t - fadeStart) / (durationSec - fadeStart);
+        }
+        float sample = sinf(2.0f * 3.14159265f * frequency * t) * volume * envelope;
+        buf.data[i] = static_cast<int16_t>(sample * 32000.0f);
+    }
+    return buf;
+}
+
+// Generate noise burst (for gunshot-like sounds)
+static SoundBuffer GenerateNoise(float durationSec, float volume = 0.9f, int sampleRate = 44100) {
+    SoundBuffer buf;
+    buf.sampleRate = sampleRate;
+    buf.channels = 1;
+    buf.sampleCount = static_cast<int32_t>(durationSec * sampleRate);
+    buf.data = new int16_t[buf.sampleCount];
+
+    uint32_t seed = 12345;
+    for (int i = 0; i < buf.sampleCount; i++) {
+        float t = static_cast<float>(i) / sampleRate;
+        // Fast exponential decay
+        float envelope = expf(-t * 15.0f) * volume;
+        // Simple LCG pseudo-random noise
+        seed = seed * 1103515245 + 12345;
+        float noise = (static_cast<float>(seed & 0x7FFFFFFF) / 2147483647.0f) * 2.0f - 1.0f;
+        buf.data[i] = static_cast<int16_t>(noise * envelope * 32000.0f);
+    }
+    return buf;
+}
+
+// Generate click sound
+static SoundBuffer GenerateClick(float durationSec = 0.05f, float frequency = 2000.0f, int sampleRate = 44100) {
+    SoundBuffer buf;
+    buf.sampleRate = sampleRate;
+    buf.channels = 1;
+    buf.sampleCount = static_cast<int32_t>(durationSec * sampleRate);
+    buf.data = new int16_t[buf.sampleCount];
+
+    for (int i = 0; i < buf.sampleCount; i++) {
+        float t = static_cast<float>(i) / sampleRate;
+        float envelope = expf(-t * 80.0f);
+        float sample = sinf(2.0f * 3.14159265f * frequency * t) * envelope * 0.7f;
+        buf.data[i] = static_cast<int16_t>(sample * 32000.0f);
+    }
+    return buf;
+}
+
 // Check SLresult and log on failure
 bool SLCheck(SLresult r, const char* msg) {
     if (r != SL_RESULT_SUCCESS) {
@@ -367,6 +427,28 @@ void AudioSystem::LoadAllSounds(AAssetManager* mgr) {
             LOGE("Warning: could not load %s (will be silent)", e.path);
         }
     }
+
+    // Generate procedural fallback sounds for any that failed to load from assets
+    auto ensureSound = [this](SoundId id, SoundBuffer buf) {
+        if (m_soundBuffers.find(id) == m_soundBuffers.end()) {
+            m_soundBuffers[id] = buf;
+            LOGI("Generated procedural fallback for sound %d", static_cast<int>(id));
+        }
+    };
+
+    ensureSound(SoundId::Gunshot,      GenerateNoise(0.15f, 0.9f));
+    ensureSound(SoundId::DryFire,      GenerateClick(0.03f, 3000.0f));
+    ensureSound(SoundId::BrassEject,   GenerateClick(0.04f, 4000.0f));
+    ensureSound(SoundId::MagOut,       GenerateClick(0.08f, 1500.0f));
+    ensureSound(SoundId::MagIn,        GenerateClick(0.06f, 2000.0f));
+    ensureSound(SoundId::SlideRelease, GenerateClick(0.05f, 2500.0f));
+    ensureSound(SoundId::SteelHit,     GenerateNoise(0.2f, 0.7f));
+    ensureSound(SoundId::SteelFall,    GenerateNoise(0.4f, 0.5f));
+    ensureSound(SoundId::PaperHit,     GenerateNoise(0.08f, 0.5f));
+    ensureSound(SoundId::Beeper,       GenerateTone(2800.0f, 0.3f, 0.9f));
+    ensureSound(SoundId::ParTime,      GenerateTone(2000.0f, 0.5f, 0.8f));
+    ensureSound(SoundId::RangeHot,     GenerateTone(1000.0f, 0.8f, 0.6f));
+    ensureSound(SoundId::RangeCold,    GenerateTone(500.0f, 0.8f, 0.6f));
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

@@ -6,6 +6,12 @@
 #include <android/asset_manager.h>
 #include <android_native_app_glue.h>
 
+#include <EGL/egl.h>
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#define XR_USE_PLATFORM_ANDROID
+#include <openxr/openxr_platform.h>
+
+#define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
 #include <cmath>
@@ -128,7 +134,6 @@ void main() {
     vec3 color = ambient + Lo;
 
     color = color / (color + vec3(1.0));
-    color = pow(color, vec3(1.0/2.2));
 
     fragColor = vec4(color, 1.0);
 }
@@ -181,13 +186,12 @@ Renderer::~Renderer() {
     Shutdown();
 }
 
-bool Renderer::Initialize(struct android_app* app) {
+bool Renderer::Initialize(::android_app* app) {
     LOGI("Renderer::Initialize");
 
-    if (!InitEGL()) {
-        LOGE("Failed to initialize EGL");
-        return false;
-    }
+    // NOTE: We do NOT create our own EGL context here.
+    // The XRContext owns the single EGL context that is bound to the XR session.
+    // All GL rendering must happen on that context, which is already current.
 
     pbrProgram = CompileAndLinkProgram(kPbrVertexShader, kPbrFragmentShader);
     if (pbrProgram == 0) {
@@ -220,17 +224,19 @@ bool Renderer::Initialize(struct android_app* app) {
 void Renderer::Shutdown() {
     LOGI("Renderer::Shutdown");
 
-    for (auto& fbo : swapchainFBOs) {
-        if (fbo.fbo != 0) {
-            glDeleteFramebuffers(1, &fbo.fbo);
-            fbo.fbo = 0;
-        }
-        if (fbo.depthBuffer != 0) {
-            glDeleteRenderbuffers(1, &fbo.depthBuffer);
-            fbo.depthBuffer = 0;
+    for (auto& eyeFBOs : swapchainFBOsByEye) {
+        for (auto& fbo : eyeFBOs) {
+            if (fbo.fbo != 0) {
+                glDeleteFramebuffers(1, &fbo.fbo);
+                fbo.fbo = 0;
+            }
+            if (fbo.depthBuffer != 0) {
+                glDeleteRenderbuffers(1, &fbo.depthBuffer);
+                fbo.depthBuffer = 0;
+            }
         }
     }
-    swapchainFBOs.clear();
+    swapchainFBOsByEye.clear();
 
     for (auto& tex : textureCache) {
         if (tex.second != 0) {
@@ -247,89 +253,6 @@ void Renderer::Shutdown() {
         glDeleteProgram(unlitProgram);
         unlitProgram = 0;
     }
-
-    ShutdownEGL();
-}
-
-// ─── EGL helpers (public for XRContext) ───────────────────────────────────────
-
-bool Renderer::InitEGL() {
-    eglDisplay = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (eglDisplay == EGL_NO_DISPLAY) {
-        LOGE("eglGetDisplay failed");
-        return false;
-    }
-
-    EGLint major, minor;
-    if (!eglInitialize(eglDisplay, &major, &minor)) {
-        LOGE("eglInitialize failed");
-        return false;
-    }
-    LOGI("EGL %d.%d initialized", major, minor);
-
-    const EGLint configAttribs[] = {
-        EGL_RED_SIZE, 8,
-        EGL_GREEN_SIZE, 8,
-        EGL_BLUE_SIZE, 8,
-        EGL_ALPHA_SIZE, 8,
-        EGL_DEPTH_SIZE, 24,
-        EGL_STENCIL_SIZE, 0,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-        EGL_NONE
-    };
-
-    EGLint numConfigs = 0;
-    if (!eglChooseConfig(eglDisplay, configAttribs, &eglConfig, 1, &numConfigs) || numConfigs == 0) {
-        LOGE("eglChooseConfig failed");
-        return false;
-    }
-
-    const EGLint contextAttribs[] = {
-        EGL_CONTEXT_MAJOR_VERSION, 3,
-        EGL_CONTEXT_MINOR_VERSION, 0,
-        EGL_NONE
-    };
-
-    eglContext = eglCreateContext(eglDisplay, eglConfig, EGL_NO_CONTEXT, contextAttribs);
-    if (eglContext == EGL_NO_CONTEXT) {
-        LOGE("eglCreateContext failed");
-        return false;
-    }
-
-    const EGLint surfaceAttribs[] = {
-        EGL_WIDTH, 16,
-        EGL_HEIGHT, 16,
-        EGL_NONE
-    };
-    eglSurface = eglCreatePbufferSurface(eglDisplay, eglConfig, surfaceAttribs);
-    if (eglSurface == EGL_NO_SURFACE) {
-        LOGE("eglCreatePbufferSurface failed");
-        return false;
-    }
-
-    if (!eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
-        LOGE("eglMakeCurrent failed");
-        return false;
-    }
-
-    LOGI("OpenGL ES 3.0 context created");
-    return true;
-}
-
-void Renderer::ShutdownEGL() {
-    if (eglDisplay != EGL_NO_DISPLAY) {
-        eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        if (eglSurface != EGL_NO_SURFACE) {
-            eglDestroySurface(eglDisplay, eglSurface);
-            eglSurface = EGL_NO_SURFACE;
-        }
-        if (eglContext != EGL_NO_CONTEXT) {
-            eglDestroyContext(eglDisplay, eglContext);
-            eglContext = EGL_NO_CONTEXT;
-        }
-        eglTerminate(eglDisplay);
-        eglDisplay = EGL_NO_DISPLAY;
-    }
 }
 
 // ─── Swapchain framebuffers ───────────────────────────────────────────────────
@@ -338,6 +261,7 @@ void Renderer::InitSwapchainFramebuffers(
     const std::vector<XrSwapchainImageOpenGLESKHR>& images,
     int width, int height) {
 
+    std::vector<SwapchainFramebuffer> eyeFBOs;
     for (size_t i = 0; i < images.size(); i++) {
         SwapchainFramebuffer fbo;
         fbo.width = width;
@@ -355,34 +279,48 @@ void Renderer::InitSwapchainFramebuffers(
 
         GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         if (status != GL_FRAMEBUFFER_COMPLETE) {
-            LOGE("Framebuffer incomplete: %d", status);
+            LOGE("Framebuffer incomplete for eye %zu image %zu: 0x%x",
+                 swapchainFBOsByEye.size(), i, status);
         }
 
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        swapchainFBOs.push_back(fbo);
+        eyeFBOs.push_back(fbo);
     }
-    LOGI("Created %zu swapchain framebuffers", swapchainFBOs.size());
+    swapchainFBOsByEye.push_back(std::move(eyeFBOs));
+    LOGI("Created FBOs for eye %zu: %zu images",
+         swapchainFBOsByEye.size() - 1, swapchainFBOsByEye.back().size());
 }
 
 // ─── Per-eye rendering ─────────────────────────────────────────────────────────
 
 void Renderer::BeginEye(int swapchainIndex, int eye,
                         const glm::mat4& viewMatrix, const glm::mat4& projMatrix) {
-    if (swapchainIndex >= 0 && swapchainIndex < (int)swapchainFBOs.size()) {
-        glBindFramebuffer(GL_FRAMEBUFFER, swapchainFBOs[swapchainIndex].fbo);
+    GLenum err = glGetError();
+    if (err) LOGE("BeginEye GL error before: 0x%x", err);
+
+    if (eye < 0 || eye >= (int)swapchainFBOsByEye.size() ||
+        swapchainIndex < 0 || swapchainIndex >= (int)swapchainFBOsByEye[eye].size()) {
+        LOGE("BeginEye: invalid eye %d / swapchainIndex %d", eye, swapchainIndex);
+        return;
     }
+
+    const auto& fbo = swapchainFBOsByEye[eye][swapchainIndex];
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo.fbo);
 
     currentView = viewMatrix;
     currentProj = projMatrix;
     currentViewPos = glm::inverse(viewMatrix)[3];
 
-    glViewport(0, 0, swapchainFBOs[swapchainIndex].width, swapchainFBOs[swapchainIndex].height);
-    glScissor(0, 0, swapchainFBOs[swapchainIndex].width, swapchainFBOs[swapchainIndex].height);
+    glViewport(0, 0, fbo.width, fbo.height);
+    glScissor(0, 0, fbo.width, fbo.height);
 
     glEnable(GL_SCISSOR_TEST);
-    glClearColor(0.05f, 0.05f, 0.05f, 1.0f);
+    glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glDisable(GL_SCISSOR_TEST);
+
+    err = glGetError();
+    if (err) LOGE("BeginEye GL error after: 0x%x", err);
 }
 
 void Renderer::EndEye() {
@@ -392,19 +330,29 @@ void Renderer::EndEye() {
 // ─── Scene rendering ───────────────────────────────────────────────────────────
 
 void Renderer::RenderScene() {
+    GLenum err = glGetError();
+    if (err) LOGE("RenderScene start GL error: %d", err);
+
     glm::vec3 lightDir = glm::normalize(glm::vec3(0.5f, 1.0f, 0.3f));
     glm::vec3 lightColor = glm::vec3(3.0f);
     glm::vec3 ambientColor = glm::vec3(0.15f);
 
     glUseProgram(pbrProgram);
+    err = glGetError();
+    if (err) LOGE("RenderScene glUseProgram GL error: %d", err);
+
     glUniform3fv(pbrUniforms.lightDir, 1, &lightDir[0]);
     glUniform3fv(pbrUniforms.lightColor, 1, &lightColor[0]);
     glUniform3fv(pbrUniforms.ambientColor, 1, &ambientColor[0]);
     glUniform3fv(pbrUniforms.viewPos, 1, &currentViewPos[0]);
 
+    LOGI("Rendering %zu opaque objects", opaqueObjects.size());
+
     for (const auto& obj : opaqueObjects) {
         if (!obj.visible) continue;
         RenderObject_(obj, pbrProgram, pbrUniforms);
+        err = glGetError();
+        if (err) LOGE("RenderObject_ GL error: %d", err);
     }
 
     glEnable(GL_BLEND);
@@ -423,7 +371,7 @@ void Renderer::RenderScene() {
 
 void Renderer::RenderObject_(const RenderObject& obj, GLuint program,
                              const ShaderUniforms& u) {
-    glm::mat4 model = obj.transform.Matrix();
+    glm::mat4 model = obj.transform.ToMatrix();
     glm::mat4 mvp = currentProj * currentView * model;
     glm::mat3 normalMatrix = glm::mat3(glm::transpose(glm::inverse(model)));
 
@@ -518,15 +466,40 @@ GLuint Renderer::LoadTexture(const std::string& assetPath, AAssetManager* mgr) {
 
 RenderObject Renderer::MakeTarget(const TargetDef& target) {
     RenderObject obj;
-    obj.mesh = quadMesh;
     obj.transform.position = target.position;
-    obj.transform.rotation = target.orientation;
+    obj.transform.orientation = target.orientation;
     obj.transform.scale = target.scale;
-    obj.material.albedo = glm::vec3(0.9f, 0.9f, 0.85f);
-    obj.material.metallic = 0.0f;
-    obj.material.roughness = 0.9f;
     obj.visible = true;
     obj.id = target.id;
+
+    switch (target.type) {
+        case TargetType::PaperIPSC:
+        case TargetType::Mover:
+            obj.mesh = quadMesh;
+            obj.material.albedo = glm::vec4(0.95f, 0.9f, 0.8f, 1.0f); // light tan (IPSC paper)
+            obj.material.metallic = 0.0f;
+            obj.material.roughness = 0.9f;
+            break;
+        case TargetType::NoShoot:
+            obj.mesh = quadMesh;
+            obj.material.albedo = glm::vec4(1.0f, 0.0f, 0.0f, 1.0f); // red (IPSC no-shoot)
+            obj.material.metallic = 0.0f;
+            obj.material.roughness = 0.9f;
+            break;
+        case TargetType::SteelPopper:
+            obj.mesh = cylinderMesh;
+            obj.material.albedo = glm::vec4(0.6f, 0.6f, 0.6f, 1.0f); // steel grey
+            obj.material.metallic = 0.8f;
+            obj.material.roughness = 0.4f;
+            break;
+        case TargetType::SteelPlate:
+            obj.mesh = sphereMesh;
+            obj.material.albedo = glm::vec4(0.7f, 0.7f, 0.7f, 1.0f); // steel grey
+            obj.material.metallic = 0.8f;
+            obj.material.roughness = 0.4f;
+            break;
+    }
+
     return obj;
 }
 
@@ -534,11 +507,24 @@ RenderObject Renderer::MakeWall(const WallDef& wall) {
     RenderObject obj;
     obj.mesh = cubeMesh;
     obj.transform.position = wall.position;
-    obj.transform.rotation = wall.orientation;
+    obj.transform.orientation = wall.orientation;
     obj.transform.scale = wall.size;
-    obj.material.albedo = glm::vec3(0.5f, 0.5f, 0.5f);
+    obj.material.albedo = glm::vec4(0.6f, 0.55f, 0.5f, 1.0f); // light tan walls
     obj.material.metallic = 0.0f;
     obj.material.roughness = 0.8f;
+    obj.visible = true;
+    return obj;
+}
+
+RenderObject Renderer::MakeShootingBox(const ShootingBox& box) {
+    RenderObject obj;
+    obj.mesh = cubeMesh;
+    obj.transform.position = box.center;
+    obj.transform.orientation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    obj.transform.scale = glm::vec3(box.size.x, 0.05f, box.size.z); // flat on ground
+    obj.material.albedo = glm::vec4(0.3f, 0.25f, 0.2f, 1.0f); // rubber mat brown
+    obj.material.metallic = 0.0f;
+    obj.material.roughness = 0.95f;
     obj.visible = true;
     return obj;
 }
@@ -547,9 +533,9 @@ RenderObject Renderer::MakeFloor(float size) {
     RenderObject obj;
     obj.mesh = quadMesh;
     obj.transform.position = glm::vec3(0.0f, 0.0f, 0.0f);
-    obj.transform.rotation = glm::quat(glm::vec3(glm::radians(-90.0f), 0.0f, 0.0f));
+    obj.transform.orientation = glm::quat(glm::vec3(glm::radians(-90.0f), 0.0f, 0.0f));
     obj.transform.scale = glm::vec3(size, size, 1.0f);
-    obj.material.albedo = glm::vec3(0.3f, 0.3f, 0.3f);
+    obj.material.albedo = glm::vec4(0.25f, 0.2f, 0.15f, 1.0f); // darker brown floor
     obj.material.metallic = 0.0f;
     obj.material.roughness = 0.9f;
     obj.visible = true;
@@ -560,10 +546,10 @@ RenderObject Renderer::MakeWeapon(const Transform& gripPose) {
     RenderObject obj;
     obj.mesh = cubeMesh;
     obj.transform = gripPose;
-    obj.transform.scale = glm::vec3(0.04f, 0.02f, 0.15f);
-    obj.material.albedo = glm::vec3(0.1f, 0.1f, 0.1f);
-    obj.material.metallic = 0.9f;
-    obj.material.roughness = 0.3f;
+    obj.transform.scale = glm::vec3(0.03f, 0.06f, 0.2f); // more visible size
+    obj.material.albedo = glm::vec4(0.15f, 0.15f, 0.15f, 1.0f); // dark gray
+    obj.material.metallic = 0.8f;
+    obj.material.roughness = 0.4f;
     obj.visible = true;
     return obj;
 }
@@ -572,9 +558,9 @@ RenderObject Renderer::MakeMuzzleFlash(const glm::vec3& pos) {
     RenderObject obj;
     obj.mesh = quadMesh;
     obj.transform.position = pos;
-    obj.transform.rotation = glm::quat(glm::vec3(0.0f, 0.0f, 0.0f));
+    obj.transform.orientation = glm::quat(glm::vec3(0.0f, 0.0f, 0.0f));
     obj.transform.scale = glm::vec3(0.1f, 0.1f, 1.0f);
-    obj.material.albedo = glm::vec3(1.0f, 0.8f, 0.2f);
+    obj.material.albedo = glm::vec4(1.0f, 0.8f, 0.2f, 1.0f);
     obj.material.metallic = 0.0f;
     obj.material.roughness = 1.0f;
     obj.material.additive = true;
@@ -592,25 +578,24 @@ RenderObject Renderer::MakeHitDecal(const glm::vec3& pos, const glm::vec3& norma
     glm::vec3 right = glm::normalize(glm::cross(up, normal));
     up = glm::cross(normal, right);
     glm::mat3 rotMat(right, up, normal);
-    obj.transform.rotation = glm::quat(rotMat);
+    obj.transform.orientation = glm::quat(rotMat);
 
     obj.transform.scale = glm::vec3(0.05f, 0.05f, 1.0f);
 
     switch (zone) {
         case HitZone::Alpha:
-            obj.material.albedo = glm::vec3(0.0f, 1.0f, 0.0f);
+            obj.material.albedo = glm::vec4(0.0f, 1.0f, 0.0f, 0.7f);
             break;
         case HitZone::Charlie:
-            obj.material.albedo = glm::vec3(1.0f, 1.0f, 0.0f);
+            obj.material.albedo = glm::vec4(1.0f, 1.0f, 0.0f, 0.7f);
             break;
         case HitZone::Delta:
-            obj.material.albedo = glm::vec3(1.0f, 0.5f, 0.0f);
+            obj.material.albedo = glm::vec4(1.0f, 0.5f, 0.0f, 0.7f);
             break;
         default:
-            obj.material.albedo = glm::vec3(1.0f, 0.0f, 0.0f);
+            obj.material.albedo = glm::vec4(1.0f, 0.0f, 0.0f, 0.7f);
             break;
     }
-    obj.material.albedo.a = 0.7f;
     obj.material.metallic = 0.0f;
     obj.material.roughness = 1.0f;
     obj.visible = true;
@@ -635,8 +620,13 @@ void Renderer::BuildStageScene(const StageDef& stage, AAssetManager* mgr) {
         AddObject(obj);
     }
 
-    LOGI("Built stage scene with %zu targets, %zu walls",
-         stage.targets.size(), stage.walls.size());
+    for (const auto& box : stage.shootingBoxes) {
+        auto obj = MakeShootingBox(box);
+        AddObject(obj);
+    }
+
+    LOGI("Built stage scene with %zu targets, %zu walls, %zu boxes",
+         stage.targets.size(), stage.walls.size(), stage.shootingBoxes.size());
 }
 
 void Renderer::AddObject(RenderObject obj) {
@@ -650,6 +640,18 @@ void Renderer::AddObject(RenderObject obj) {
 void Renderer::ClearScene() {
     opaqueObjects.clear();
     transparentObjects.clear();
+}
+
+void Renderer::BeginDynamicObjects() {
+    staticOpaqueCount_ = opaqueObjects.size();
+    staticTransparentCount_ = transparentObjects.size();
+}
+
+void Renderer::ClearDynamicObjects() {
+    if (opaqueObjects.size() > staticOpaqueCount_)
+        opaqueObjects.resize(staticOpaqueCount_);
+    if (transparentObjects.size() > staticTransparentCount_)
+        transparentObjects.resize(staticTransparentCount_);
 }
 
 // ─── Mesh creation ─────────────────────────────────────────────────────────────

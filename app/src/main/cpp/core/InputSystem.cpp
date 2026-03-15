@@ -4,7 +4,9 @@
 #include "InputSystem.h"
 
 #include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
 #include <cstring>
+#include <vector>
 
 namespace ipsc {
 
@@ -117,7 +119,7 @@ void InputSystem::SuggestBindings(XrInstance instance) {
         return p;
     };
 
-    XrPath touchProfile = pathOf("/interaction_profiles/oculus/touch_controller_profile");
+    XrPath touchProfile = pathOf("/interaction_profiles/oculus/touch_controller");
 
     // clang-format off
     std::vector<XrActionSuggestedBinding> bindings = {

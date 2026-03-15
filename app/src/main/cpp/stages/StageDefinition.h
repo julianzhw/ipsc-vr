@@ -18,6 +18,19 @@ struct Transform;  // forward — defined in WeaponSystem.h for now
 #endif
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Hit zones (per IPSC target scoring)
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum class HitZone {
+    Alpha,   // A-zone (5 points)
+    Charlie, // C-zone (3 points)
+    Delta,   // D-zone (1 point)
+    Miss,    // miss (penalty)
+    NoShoot, // hit on noshoot (penalty)
+    Steel    // steel target hit
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Target types
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -91,6 +104,8 @@ struct StageDef {
     int                       maxPoints   = 0;
     float                     parTime     = 0.0f;  // Virginia Count / timed stages
     float                     highHitFactor = 0.0f; // classifiers only
+    float                     floorSize   = 20.0f;  // default floor size
+    std::string               floorTexturePath;
     std::vector<TargetDef>    targets;
     std::vector<ShootingBox>  shootingBoxes;
     std::vector<WallDef>      walls;

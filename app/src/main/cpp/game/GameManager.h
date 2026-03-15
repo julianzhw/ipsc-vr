@@ -4,6 +4,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 
 #include "../core/Types.h"
+#include "../core/InputSystem.h"
 #include "../stages/StageDefinition.h"
 #include "IPSCScoring.h"
 

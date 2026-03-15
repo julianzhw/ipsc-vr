@@ -45,7 +45,7 @@ public:
     ~VRHUD() = default;
 
     // --- Lifecycle ---
-    void Initialize();
+    void Initialize(Renderer* renderer);
 
     // --- Per-frame update ---
     void Update(float dt, GameState state, float stageTime,
@@ -67,6 +67,7 @@ private:
     glm::quat hudAnchorOri_ = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 
     // ─── State cache ────────────────────────────────────────────────────
+    Renderer* renderer_ = nullptr;
     GameState   currentState_  = GameState::Menu;
     float       stageTime_     = 0.0f;
     int         ammo_          = 0;

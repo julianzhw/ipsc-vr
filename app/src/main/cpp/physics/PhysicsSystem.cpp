@@ -29,7 +29,7 @@ void PhysicsSystem::LoadStage(const StageDef& stage) {
     for (const auto& def : stage.targets) {
         TargetState ts;
         ts.id          = def.id;
-        ts.type        = def.type;
+        ts.type        = static_cast<TargetType>(def.type);
         ts.position    = def.position;
         ts.orientation = def.orientation;
         ts.scale       = def.scale;

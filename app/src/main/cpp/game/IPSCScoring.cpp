@@ -84,7 +84,7 @@ StageResult IPSCScoring::Calculate(
     // ── 1. Score paper targets (best 2 hits each) ───────────────────────────
     for (auto& tgt : stage.targets) {
         bool isPaper = (tgt.type == TargetType::PaperIPSC ||
-                       tgt.type == TargetType::Mover);
+                        tgt.type == TargetType::Mover);
         if (!isPaper || !tgt.isRequired)
             continue;
 

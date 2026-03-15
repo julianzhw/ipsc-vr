@@ -2,12 +2,14 @@
 // main.cpp — android_main entry point and game loop for IPSC VR (Quest 3)
 // ─────────────────────────────────────────────────────────────────────────────
 
-#define XR_USE_GRAPHICS_API_OPENGL_ES
-#define XR_USE_PLATFORM_ANDROID
-
 #include <android_native_app_glue.h>
 #include <android/native_activity.h>
 
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
+
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#define XR_USE_PLATFORM_ANDROID
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -24,7 +26,9 @@
 #include "weapons/WeaponSystem.h"
 #include "stages/StageDefinition.h"
 #include "rendering/Renderer.h"
+#include "ui/VRHUD.h"
 #include "audio/AudioSystem.h"
+#include "physics/PhysicsSystem.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -36,11 +40,16 @@ static ipsc::InputSystem s_input;
 static ipsc::GameManager s_game;
 static ipsc::AudioSystem s_audio;
 static WeaponSystem      s_weapon;
-static Renderer          s_renderer;
-static StageLibrary      s_stages;
+static ipsc::Renderer       s_renderer;
+static ipsc::VRHUD          s_renderer_vrhud;
+static ipsc::PhysicsSystem  s_physics;
+static StageLibrary         s_stages;
 
 static bool s_initialized  = false;
 static bool s_windowReady  = false;
+
+static glm::vec3 s_playerOffset = glm::vec3(0.0f);
+static constexpr float kMoveSpeed = 2.5f;  // meters per second
 
 // ── XrView → glm matrix helpers ─────────────────────────────────────────────
 
@@ -78,14 +87,15 @@ static glm::mat4 XrFovToProjectionMatrix(const XrFovf& fov, float nearZ, float f
 // ── App command handler ─────────────────────────────────────────────────────
 
 static void HandleAppCmd(struct android_app* app, int32_t cmd) {
+    LOGI("HandleAppCmd: cmd=%d (INIT_WINDOW=%d, TERM_WINDOW=%d)", cmd, APP_CMD_INIT_WINDOW, APP_CMD_TERM_WINDOW);
     switch (cmd) {
         case APP_CMD_INIT_WINDOW:
-            LOGI("APP_CMD_INIT_WINDOW");
+            LOGI("APP_CMD_INIT_WINDOW - setting s_windowReady=true");
             s_windowReady = true;
             break;
 
         case APP_CMD_TERM_WINDOW:
-            LOGI("APP_CMD_TERM_WINDOW");
+            LOGI("APP_CMD_TERM_WINDOW - setting s_windowReady=false");
             s_windowReady = false;
             break;
 
@@ -94,6 +104,7 @@ static void HandleAppCmd(struct android_app* app, int32_t cmd) {
             break;
 
         default:
+            LOGI("Unknown cmd: %d", cmd);
             break;
     }
 }
@@ -102,8 +113,10 @@ static void HandleAppCmd(struct android_app* app, int32_t cmd) {
 
 static bool InitializeAll(struct android_app* app) {
     LOGI("Initializing IPSC VR...");
+    LOGI("s_windowReady = %d", s_windowReady);
 
     // 1. XR
+    LOGI("About to initialize XR...");
     if (!s_xr.Initialize(app)) {
         LOGE("Failed to initialize XRContext");
         return false;
@@ -140,8 +153,27 @@ static bool InitializeAll(struct android_app* app) {
     s_stages.RegisterAll();
     LOGI("Loaded %zu stages", s_stages.GetStageCount());
 
-    // 6. Game manager
+    // Build initial scene (test stage)
+    const auto& allStages = s_stages.GetAllStages();
+    if (!allStages.empty()) {
+        s_renderer.BuildStageScene(allStages[0], assetMgr);
+        LOGI("Built initial stage scene");
+    }
+
+    // Mark current scene objects as static (weapon/HUD are dynamic each frame)
+    s_renderer.BeginDynamicObjects();
+
+    // 6. Physics
+    s_physics.Initialize();
+    if (!allStages.empty()) {
+        s_physics.LoadStage(allStages[0]);
+    }
+
+    // 7. Game manager
     s_game.Initialize();
+
+    // 7. VRHUD
+    s_renderer_vrhud.Initialize(&s_renderer);
 
     s_game.SetBeepCallback([&]() {
         s_audio.Play(ipsc::SoundId::Beeper);
@@ -170,6 +202,7 @@ static void ShutdownAll() {
 
     // Reverse order
     s_weapon = WeaponSystem();
+    s_physics = ipsc::PhysicsSystem();
     s_audio.Shutdown();
     s_input.Shutdown();
     s_renderer.Shutdown();
@@ -182,23 +215,19 @@ static void ShutdownAll() {
 // ── Entry point ─────────────────────────────────────────────────────────────
 
 void android_main(struct android_app* app) {
+    LOGI("android_main started - initializing XR immediately");
     app->onAppCmd = HandleAppCmd;
 
-    // Wait for window before initializing XR
-    while (!s_windowReady) {
-        int events;
-        struct android_poll_source* source;
-        while (ALooper_pollAll(100, nullptr, &events, (void**)&source) >= 0) {
-            if (source) source->process(app, source);
-        }
-        if (app->destroyRequested) return;
-    }
-
+    // Initialize XR immediately - Quest doesn't need window surface for VR
+    // The XR session uses EGL pbuffer, not the on-screen window
+    LOGI("Calling InitializeAll (XR + all systems)...");
     if (!InitializeAll(app)) {
         LOGE("Initialization failed — exiting");
         ShutdownAll();
         return;
     }
+
+    LOGI("Initialization complete, entering main loop");
 
     // ── Timing ──────────────────────────────────────────────────────────────
     using Clock = std::chrono::steady_clock;
@@ -220,18 +249,21 @@ void android_main(struct android_app* app) {
         s_xr.PollEvents();
 
         if (!s_xr.IsSessionRunning()) {
+            LOGI("Session not running, skipping frame");
             continue;
         }
 
         // ── Begin XR frame ──────────────────────────────────────────────────
         XrFrameState frameState{XR_TYPE_FRAME_STATE};
         if (!s_xr.BeginFrame(frameState)) {
+            LOGI("BeginFrame failed");
             continue;
         }
 
         std::vector<XrCompositionLayerProjectionView> projViews;
 
         if (frameState.shouldRender) {
+            LOGI("Frame rendering...");
 
             // ── Timing ──────────────────────────────────────────────────────
             auto now = Clock::now();
@@ -250,6 +282,7 @@ void android_main(struct android_app* app) {
             // ── Update systems ──────────────────────────────────────────────
             s_game.Update(deltaTime, input);
             s_weapon.Update(deltaTime);
+            s_physics.Update(deltaTime);
 
             // ── Input handling ──────────────────────────────────────────────
             // Right trigger → fire
@@ -266,18 +299,33 @@ void android_main(struct android_app* app) {
                         weaponGrip.orientation = gripPose.orientation;
                         Ray muzzleRay = s_weapon.GetMuzzleRay(weaponGrip);
 
-                        // TODO: physics ray cast
-                        // RayHit hit = s_physics.Raycast(muzzleRay);
-                        // if (hit.hit) {
-                        //     ipsc::HitZone zone = ...;
-                        //     s_game.RecordHit(hit.targetId, zone, hit.point);
-                        // }
+                        // Physics ray cast
+                        ipsc::Ray castRay;
+                        castRay.origin    = muzzleRay.origin;
+                        castRay.direction = muzzleRay.direction;
+                        ipsc::RayHit hit  = s_physics.RaycastTargets(castRay);
+                        if (hit.hit) {
+                            const auto& stage = s_game.GetCurrentStage();
+                            for (const auto& tgt : stage.targets) {
+                                if (tgt.id == hit.targetId) {
+                                    HitZone zone = s_physics.DetermineHitZone(tgt, hit.point);
+                                    s_game.RecordHit(hit.targetId, zone, hit.point);
+                                    if (tgt.type == TargetType::SteelPopper) {
+                                        s_physics.KnockDownPopper(hit.targetId);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
 
                         s_audio.Play(ipsc::SoundId::Gunshot);
                         s_input.TriggerHaptic(s_xr.GetSession(), ipsc::Hand::Right,
                                               0.8f, 0.08f);
 
                         // Eject brass
+                        glm::vec3 ejPos = s_weapon.GetEjectionPosition(weaponGrip);
+                        glm::vec3 ejVel = gripPose.orientation * glm::vec3(0.3f, 1.5f, -0.2f);
+                        s_physics.SpawnBrassCasing(ejPos, ejVel);
                         s_audio.Play(ipsc::SoundId::BrassEject);
                     }
                 } else {
@@ -298,6 +346,7 @@ void android_main(struct android_app* app) {
                 s_game.GetState() == ipsc::GameState::StageSelect) {
                 const auto& allStages = s_stages.GetAllStages();
                 if (!allStages.empty()) {
+                    s_physics.LoadStage(allStages[0]);
                     s_game.StartStage(allStages[0]);
                 }
             }
@@ -310,15 +359,62 @@ void android_main(struct android_app* app) {
             // ── Update listener for spatial audio ───────────────────────────
             XrSpaceLocation headPose = s_xr.GetHeadPose(
                 frameState.predictedDisplayTime);
+            glm::vec3 headPos(0.0f);
+            glm::quat headOri(1.0f, 0.0f, 0.0f, 0.0f);
             if (headPose.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
-                glm::vec3 headPos(headPose.pose.position.x,
-                                  headPose.pose.position.y,
-                                  headPose.pose.position.z);
-                glm::quat headOri(headPose.pose.orientation.w,
-                                  headPose.pose.orientation.x,
-                                  headPose.pose.orientation.y,
-                                  headPose.pose.orientation.z);
+                headPos = glm::vec3(headPose.pose.position.x,
+                                    headPose.pose.position.y,
+                                    headPose.pose.position.z)
+                        + s_playerOffset;
+                headOri = glm::quat(headPose.pose.orientation.w,
+                                    headPose.pose.orientation.x,
+                                    headPose.pose.orientation.y,
+                                    headPose.pose.orientation.z);
                 s_audio.SetListenerPose(headPos, headOri);
+            }
+
+            // ── Locomotion (right thumbstick) ──────────────────────────────
+            {
+                glm::vec2 stick = input.Right().thumbstick;
+                if (glm::length(stick) > 0.15f) {  // deadzone
+                    glm::vec3 headFwd = headOri * glm::vec3(0.0f, 0.0f, -1.0f);
+                    headFwd.y = 0.0f;
+                    if (glm::length(headFwd) > 0.001f) {
+                        headFwd = glm::normalize(headFwd);
+                    }
+                    glm::vec3 headRight = glm::normalize(
+                        glm::cross(headFwd, glm::vec3(0.0f, 1.0f, 0.0f)));
+
+                    glm::vec3 moveDir = headFwd * stick.y + headRight * stick.x;
+                    s_playerOffset += moveDir * kMoveSpeed * deltaTime;
+                }
+            }
+
+            // ── Prepare dynamic scene objects (weapon + HUD) ────────────────
+            s_renderer.ClearDynamicObjects();
+
+            // Weapon model
+            if (input.Right().gripValid) {
+                ipsc::Transform weaponXform;
+                weaponXform.position    = input.Right().gripPose.position;
+                weaponXform.orientation = input.Right().gripPose.orientation;
+                weaponXform.scale       = glm::vec3(0.04f, 0.02f, 0.15f);
+                ipsc::RenderObject weaponObj = s_renderer.MakeWeapon(weaponXform);
+                s_renderer.AddObject(weaponObj);
+            }
+
+            // HUD
+            s_renderer_vrhud.Update(deltaTime, s_game.GetState(),
+                                    s_game.GetStageTime(),
+                                    s_weapon.GetState().currentAmmo,
+                                    s_weapon.GetState().magazinesRemaining,
+                                    s_game.GetResult());
+            if (headPose.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) {
+                s_renderer_vrhud.SetPlayerPose(headPos, headOri);
+            }
+            auto hudObjects = s_renderer_vrhud.GetRenderObjects();
+            for (auto& obj : hudObjects) {
+                s_renderer.AddObject(obj);
             }
 
             // ── Render each eye ─────────────────────────────────────────────
@@ -345,6 +441,7 @@ void android_main(struct android_app* app) {
 
                 // Build view/projection matrices
                 glm::mat4 viewMat = XrPoseToViewMatrix(views[eye].pose);
+                viewMat = viewMat * glm::translate(glm::mat4(1.0f), -s_playerOffset);
                 glm::mat4 projMat = XrFovToProjectionMatrix(
                     views[eye].fov, 0.05f, 100.0f);
 

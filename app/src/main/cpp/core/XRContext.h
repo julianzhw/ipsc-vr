@@ -6,11 +6,17 @@
 
 #include "Types.h"
 
-#include <openxr/openxr.h>
-#include <openxr/openxr_platform.h>
-
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+
+#include <openxr/openxr.h>
+
+// Forward declare OpenXR types (defined in openxr_platform.h)
+struct XrSwapchainImageOpenGLESKHR;
+struct XrGraphicsBindingOpenGLESAndroidKHR;
+struct XrGraphicsRequirementsOpenGLESKHR;
+struct XrInstanceCreateInfoAndroidKHR;
+struct XrLoaderInitInfoAndroidKHR;
 
 #include <vector>
 #include <string>

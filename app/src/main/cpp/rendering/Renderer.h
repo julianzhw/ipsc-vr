@@ -5,77 +5,35 @@
 
 #include <GLES3/gl3.h>
 #include <GLES3/gl3ext.h>
-#include <EGL/egl.h>
 
 #include <openxr/openxr.h>
-#define XR_USE_GRAPHICS_API_OPENGL_ES
-#include <openxr/openxr_platform.h>
+
+// Forward declare OpenXR ES types (defined in openxr_platform.h)
+struct XrSwapchainImageOpenGLESKHR;
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/quaternion.hpp>
 
-#include <android_native_app_glue.h>
+#include <android/asset_manager.h>
 #include <android/asset_manager.h>
 
 #include <vector>
 #include <map>
 #include <string>
 
-// ─── Forward declarations from game types ────────────────────────────────────
+struct android_app;
 
-enum class HitZone {
-    Alpha,   // A-zone
-    Charlie, // C-zone
-    Delta,   // D-zone
-    Miss,
-    Steel    // steel target (popper / plate)
-};
+#include "../stages/StageDefinition.h"
+#include "../core/Types.h"
 
-enum class TargetType {
-    Paper,
-    Popper,
-    Plate
-};
+namespace ipsc {
 
-struct TargetDef {
-    int         id;
-    TargetType  type;
-    glm::vec3   position;
-    glm::quat   rotation;
-    glm::vec3   scale;
-    std::string texturePath; // asset path for paper target face texture
-};
+// ─── Render-specific types ────────────────────────────────────────────────────
 
-struct WallDef {
-    glm::vec3   position;
-    glm::quat   rotation;
-    glm::vec3   scale;       // (width, height, 1) for quad
-    std::string texturePath;
-};
-
-struct StageDef {
-    std::vector<TargetDef>  targets;
-    std::vector<WallDef>    walls;
-    float                   floorSize;
-    std::string             floorTexturePath;
-};
-
-// ─── Transform ───────────────────────────────────────────────────────────────
-
-struct Transform {
-    glm::vec3 position{0.0f};
-    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
-    glm::vec3 scale{1.0f};
-
-    glm::mat4 Matrix() const {
-        glm::mat4 m = glm::translate(glm::mat4(1.0f), position);
-        m *= glm::mat4_cast(rotation);
-        m = glm::scale(m, scale);
-        return m;
-    }
-};
+// Note: HitZone, TargetType, TargetDef, WallDef, StageDef are defined in StageDefinition.h
+// Transform is defined in Types.h
 
 // ─── Mesh ────────────────────────────────────────────────────────────────────
 
@@ -90,7 +48,7 @@ struct Mesh {
 // ─── Material ────────────────────────────────────────────────────────────────
 
 struct Material {
-    glm::vec3 albedo{0.8f, 0.8f, 0.8f};
+    glm::vec4 albedo{0.8f, 0.8f, 0.8f, 1.0f};
     float     metallic  = 0.0f;
     float     roughness = 0.5f;
     GLuint    textureId = 0; // 0 = no texture, use solid albedo
@@ -142,7 +100,7 @@ public:
     ~Renderer();
 
     // --- Lifecycle ---
-    bool Initialize(struct android_app* app);
+    bool Initialize(::android_app* app);
     void Shutdown();
 
     // --- Swapchain ---
@@ -164,6 +122,7 @@ public:
     // --- Scene building ---
     RenderObject MakeTarget(const TargetDef& target);
     RenderObject MakeWall(const WallDef& wall);
+    RenderObject MakeShootingBox(const ShootingBox& box);
     RenderObject MakeFloor(float size);
     RenderObject MakeWeapon(const Transform& gripPose);
     RenderObject MakeMuzzleFlash(const glm::vec3& pos);
@@ -173,6 +132,8 @@ public:
     void BuildStageScene(const StageDef& stage, AAssetManager* mgr);
     void AddObject(RenderObject obj);
     void ClearScene();
+    void BeginDynamicObjects();   // marks current object count as "static"
+    void ClearDynamicObjects();   // removes objects added after BeginDynamicObjects
 
     // --- Primitive meshes (shared) ---
     Mesh cubeMesh;
@@ -181,12 +142,6 @@ public:
     Mesh sphereMesh;
 
 private:
-    // --- EGL ---
-    EGLDisplay eglDisplay = EGL_NO_DISPLAY;
-    EGLContext eglContext  = EGL_NO_CONTEXT;
-    EGLSurface eglSurface = EGL_NO_SURFACE;
-    EGLConfig  eglConfig  = nullptr;
-
     // --- Shaders ---
     GLuint         pbrProgram   = 0;
     GLuint         unlitProgram = 0;
@@ -197,13 +152,17 @@ private:
     std::vector<RenderObject> opaqueObjects;
     std::vector<RenderObject> transparentObjects;
 
-    // --- Swapchain FBOs ---
-    std::vector<SwapchainFramebuffer> swapchainFBOs;
+    // --- Swapchain FBOs --- [eye][imageIndex]
+    std::vector<std::vector<SwapchainFramebuffer>> swapchainFBOsByEye;
 
     // --- Current eye state ---
     glm::mat4 currentView;
     glm::mat4 currentProj;
     glm::vec3 currentViewPos;
+
+    // --- Dynamic object tracking ---
+    size_t staticOpaqueCount_ = 0;
+    size_t staticTransparentCount_ = 0;
 
     // --- Texture cache ---
     std::map<std::string, GLuint> textureCache;
@@ -211,6 +170,7 @@ private:
     // --- Helpers ---
     GLuint CompileShader(GLenum type, const char* source);
     GLuint LinkProgram(GLuint vert, GLuint frag);
+    GLuint CompileAndLinkProgram(const char* vertSrc, const char* fragSrc);
     void   CacheUniforms(GLuint program, ShaderUniforms& u, bool isPBR);
 
     Mesh CreateCubeMesh();
@@ -225,5 +185,7 @@ private:
     void RenderObject_(const RenderObject& obj, GLuint program,
                        const ShaderUniforms& u);
 };
+
+} // namespace ipsc
 
 

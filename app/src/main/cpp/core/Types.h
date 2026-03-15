@@ -52,28 +52,7 @@ enum class GameState {
     Paused
 };
 
-enum class TargetType {
-    PaperIPSC,
-    NoShoot,
-    SteelPopper,
-    SteelPlate,
-    Mover
-};
-
-enum class HitZone {
-    Alpha,
-    Charlie,
-    Delta,
-    Miss,
-    NoShoot
-};
-
-enum class StageType {
-    Standard,
-    Classifier,
-    SpeedShoot,
-    VirginiaCount
-};
+// Note: TargetType, HitZone, and StageType are defined in StageDefinition.h
 
 enum class WeaponType {
     Pistol_Production,

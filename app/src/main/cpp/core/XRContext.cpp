@@ -4,6 +4,9 @@
 #include "XRContext.h"
 
 #include <android_native_app_glue.h>
+
+#define XR_USE_GRAPHICS_API_OPENGL_ES
+#define XR_USE_PLATFORM_ANDROID
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
@@ -100,15 +103,23 @@ void XRContext::ShutdownEGL() {
 // ── Initialize ───────────────────────────────────────────────────────────────
 
 bool XRContext::Initialize(struct android_app* app) {
+    LOGI("XRContext::Initialize - starting");
+    
     // ── 1. Load OpenXR loader on Android ─────────────────────────────────
     PFN_xrInitializeLoaderKHR xrInitializeLoader = nullptr;
-    xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
+    XrResult res = xrGetInstanceProcAddr(XR_NULL_HANDLE, "xrInitializeLoaderKHR",
                           reinterpret_cast<PFN_xrVoidFunction*>(&xrInitializeLoader));
+    LOGI("xrGetInstanceProcAddr(xrInitializeLoaderKHR) = %d, ptr=%p", (int)res, xrInitializeLoader);
+    
     if (xrInitializeLoader) {
         XrLoaderInitInfoAndroidKHR loaderInfo{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
         loaderInfo.applicationVM      = app->activity->vm;
         loaderInfo.applicationContext = app->activity->clazz;
-        XR_CHECK(xrInitializeLoader(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&loaderInfo)));
+        res = xrInitializeLoader(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&loaderInfo));
+        LOGI("xrInitializeLoaderKHR result = %d", (int)res);
+        if (XR_FAILED(res)) {
+            LOGE("xrInitializeLoaderKHR failed!");
+        }
     }
 
     // ── 2. Create XrInstance ─────────────────────────────────────────────
@@ -195,6 +206,8 @@ bool XRContext::Initialize(struct android_app* app) {
     XR_CHECK_RET(xrCreateReferenceSpace(session_, &viewSpaceInfo, &viewSpace_), false);
 
     LOGI("Reference spaces created (LOCAL, STAGE, VIEW)");
+
+    // Session will be started in HandleSessionStateChange when state becomes READY
 
     // ── 8. Enumerate and create swapchains ───────────────────────────────
     uint32_t viewConfigViewCount = 0;
@@ -370,6 +383,7 @@ void XRContext::EndFrame(const XrFrameState& frameState,
         endInfo.layers     = nullptr;
     }
 
+    LOGI("EndFrame: layerCount=%d, shouldRender=%d", endInfo.layerCount, frameState.shouldRender);
     XR_CHECK(xrEndFrame(session_, &endInfo));
 }
 
